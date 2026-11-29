@@ -8,8 +8,9 @@ Two scheduled Claude runs use it:
 
 | Run | Time (UK) | Does |
 |---|---|---|
-| Morning picks | 06:40 Mon–Fri | see RUNBOOK.md |
-| Evening review | 21:40 Mon–Fri | see RUNBOOK.md |
+| Morning picks | report ~06:00 Mon–Fri | see RUNBOOK.md |
+| Midday US update | report ~13:00 Mon–Fri | see RUNBOOK.md |
+| Daily learning report | report ~21:30 Mon–Fri | see RUNBOOK.md |
 
 Each run commits and pushes `data/` and `exports/` when it finishes.
 
@@ -29,6 +30,9 @@ Each run commits and pushes `data/` and `exports/` when it finishes.
 ```
 python3 agent.py init | settings | pending | stats [--json] | propose | reviews | dashboard | export-csv
 python3 agent.py log-morning FILE.json      # see templates/morning.example.json
+python3 agent.py log-midday FILE.json       # same format, US ideas at 1 PM
+python3 agent.py today [DATE]               # today's picks + control
+python3 agent.py revise FILE.json           # midday update/cancel of open picks
 python3 agent.py score FILE.json            # see templates/score.example.json
 python3 agent.py apply-change FILE.json     # see templates/change.example.json
 python3 agent.py review CHANGE_ID keep|revert

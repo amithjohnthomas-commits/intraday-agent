@@ -21,7 +21,7 @@ A "push negotiation failed" warning is harmless. If the push is rejected as out 
 
 ---
 
-## MORNING RUN (06:40 UK, Mon–Fri)
+## MORNING RUN (starts 05:41, report by ~06:00 UK, Mon–Fri)
 
 **Goal:** up to 5 LONG intraday trade ideas (buy and sell the same day) for today on the LSE, Xetra/Euronext and NYSE/Nasdaq. Every pick must also be reasonable to hold for the long term.
 
@@ -83,13 +83,37 @@ Then do the Finishing steps.
 3. Table: Ticker | Exch | Catalyst | Entry | Stop | T1/T2 | Conf
 4. Per pick, 3–4 lines: the gate numbers, the long-term fallback level, the main risk, and size per £10k
 5. Watchlist: 2–3 near-misses and why they missed
-6. Last line: "Research aid, not financial advice. Check live prices before trading. For US picks, recheck pre-market around 14:00 UK."
+6. Last line: "Research aid, not financial advice. Check live prices before trading. US picks get a pre-market update at 1 PM."
 
 Include source links for the news and figures.
 
 ---
 
-## EVENING RUN (21:40 UK, Mon–Fri)
+## MIDDAY RUN (starts 12:41, report by ~13:00 UK, Mon–Fri)
+
+**Goal:** a US pre-market update before Wall Street opens (14:30 UK), and a status check on this morning's UK/European picks. If all US exchanges are closed today, report only the UK/EU status.
+
+1. `python3 agent.py settings` and `python3 agent.py today` show today's picks with their current plans. The control row is for information only: never revise it or mention it.
+2. **US picks from this morning:** check the latest pre-market price, the news since 06:00, and futures. For each pick, decide:
+   - **Confirm**: the plan still holds. No change.
+   - **Update**: the pre-market price has moved so the levels need resetting. Same setup, new entry/stop/T1/T2.
+   - **Cancel**: the thesis broke (gap above `gap_pct_skip_above`%, bad news, the regime turned Risk-off).
+
+   Record updates and cancels with `python3 agent.py revise /tmp/revise.json`: `[{"candidate_id":…, "action":"update"|"cancel", "entry":…, "stop":…, "t1":…, "t2":…, "reason":"…"}]`. Updates must pass the same cost check. Only revise for a real reason: needless changes hurt the record.
+3. **New US ideas:** only if a strong new catalyst appeared (e.g. US pre-market earnings) and the daily pick cap (`max_picks` in total) has room. Use exactly the same gate, filters and plan rules as the morning run, and log them with `python3 agent.py log-midday /tmp/midday.json` (same format as the morning file; also include rejected US candidates with reasons). Already-logged tickers are skipped automatically.
+4. **UK/European picks:** use web search to check whether each has triggered, hit its stop or a target, or is still pending. This is information only: do not revise UK/EU picks after their market has opened.
+5. Do the Finishing steps (commit message "Midday YYYY-MM-DD").
+6. **Midday report (SendUserMessage), compact:**
+   1. US futures and pre-market mood in 1–2 lines
+   2. US picks table: Ticker | Status (Confirmed / Updated / Cancelled / New) | Entry | Stop | T1/T2 | Conf, with one line each on why it changed or was added
+   3. UK/EU picks so far: Ticker | Triggered? | Now vs entry | Status
+   4. Last line: "US opens 14:30 UK. Research aid, not financial advice."
+
+---
+
+## EVENING RUN: DAILY LEARNING REPORT (starts 21:12, report by ~21:30 UK, Mon–Fri)
+
+US markets close at 21:00 UK. If a closing price isn't published yet, leave that row for tomorrow. Never guess it.
 
 **Goal:** score what actually happened, then let the code decide whether anything should change.
 
@@ -120,11 +144,15 @@ Run `python3 agent.py dashboard` and copy its output into the Claude Doc "Intrad
 
 Then do the Finishing steps.
 
-### 5. Message to Amith (SendUserMessage)
-1. Today: each pick, its outcome and R, and the day's total R (or "no trades today")
-2. Running totals from `stats`: filled trades, win rate, average R after costs (and the average cost per trade), total R, and picks versus the random control group
-3. Learning: the change made or reverted and why, or "No rule changes (not enough evidence yet)"
-4. Fridays only: the best and worst segment, plus a filter-audit highlight
-5. Last line: "Scores use daily price data, so some outcomes are approximate."
+### 5. Daily learning report to Amith (SendUserMessage)
+Title: "📘 Daily learning report – <date> – Playbook vX.Y". Keep it to one or two phone screens:
+1. **Today's results:** each pick → outcome, R after costs, and a few words of post-mortem; the random control's result; the day's total R. Mention any midday updates or cancels and whether they helped (compare against the original plan in `revisions`).
+2. **Running scorecard:** filled trades, win rate, average R after costs, average cost per trade, total R, and picks minus the control.
+3. **What was learned today:** the change made or reverted, with its evidence in plain words. Or "No rule changes", followed by the top 2–3 entries from `propose` → `forming` written as progress, e.g. "US picks: 6/10 trades, +0.4R vs others. Watching."
+4. **Filter audit:** one line if rejected stocks beat the picks today (e.g. "3 gap>6% rejects ran +2%; 0/20 trades so far").
+5. **Tomorrow:** any segment rule now in force, in one line.
+6. Fridays only: a weekly view with the best and worst segments and the week's total R.
+7. If `propose` returned a `system_alert`, put it FIRST, word for word.
+8. Last line: "Scores use daily price data, so some outcomes are approximate."
 
 If there was nothing to score (e.g. a holiday), send one line.

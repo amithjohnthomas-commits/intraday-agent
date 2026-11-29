@@ -9,6 +9,9 @@ Commands
   init                         create the database with playbook v1.0
   settings                     print the current playbook version + settings (JSON)
   log-morning FILE.json        log a morning run: regime + every candidate (picks and rejects)
+  log-midday FILE.json         log new US ideas at midday (shares the daily pick cap; skips already-logged)
+  today [DATE]                 today's picks + control with current plans
+  revise FILE.json             midday update/cancel of today's open picks (original kept in `revisions`)
   pending [DAYS]               candidates from the last DAYS (default 7) that still need an outcome
   score FILE.json              record actual prices for candidates and score them
   stats [--json]               scorecard: overall, by segment, by version, filter audit
@@ -162,39 +165,52 @@ def cmd_settings():
                                          "review_after_trades": REVIEW_AFTER}}, indent=2))
 
 
-def cmd_log_morning(path):
-    """JSON: {trade_date, regime, market:{...}, summary, candidates:[{...}]}"""
+def pick_errors(c, s):
+    """Validation every pick must pass (also used for midday revisions)."""
+    errors = []
+    if not c.get("gate_passed"):
+        errors.append(f"{c['ticker']}: a pick must pass the long-term gate")
+    for k in ("entry", "stop", "t1", "t2", "entry_type", "confidence"):
+        if c.get(k) in (None, ""):
+            errors.append(f"{c['ticker']}: pick is missing {k}")
+    if c.get("entry") and c.get("stop") and c["stop"] >= c["entry"]:
+        errors.append(f"{c['ticker']}: stop must be below entry (long only)")
+    elif c.get("entry") and c.get("stop") and c.get("t1"):
+        risk = c["entry"] - c["stop"]
+        cost_r = c["entry"] * costs_pct_for(c["region"], s, c.get("costs_pct")) / 100 / risk
+        net_t1 = (c["t1"] - c["entry"]) / risk - cost_r
+        if net_t1 < s.get("min_net_t1_r", 1.0):
+            errors.append(f"{c['ticker']}: T1 is only {net_t1:.2f}R after costs ({cost_r:.2f}R); needs "
+                          f">= {s.get('min_net_t1_r', 1.0)}R. Widen the target if justified, or drop the pick.")
+    return errors
+
+
+def cmd_log_morning(path, kind="morning"):
+    """JSON: {trade_date, regime, market:{...}, summary, candidates:[{...}]}
+    kind = morning (full scan) or midday (new US ideas only; same validation, shared daily pick cap)."""
     d = load_json(path)
     con = connect()
     v, s = current_version(con)
+    existing = {(r["ticker"], r["exchange"]) for r in con.execute(
+        "SELECT ticker, exchange FROM candidates WHERE trade_date = ? AND is_control = 0", (d["trade_date"],))}
+    dupes = [c["ticker"] for c in d.get("candidates", []) if (c["ticker"].upper(), c["exchange"]) in existing]
+    if dupes:
+        print(f"Skipping already-logged candidates (use `revise` to change a pick): {', '.join(dupes)}")
+        d["candidates"] = [c for c in d.get("candidates", []) if (c["ticker"].upper(), c["exchange"]) not in existing]
+    already = con.execute("SELECT COUNT(*) FROM candidates WHERE trade_date = ? AND selected = 1",
+                          (d["trade_date"],)).fetchone()[0]
+    picks = [c for c in d.get("candidates", []) if c.get("selected")]
+    if already + len(picks) > s["max_picks"]:
+        sys.exit(f"Refused: {already} picks already today + {len(picks)} new exceeds max_picks={s['max_picks']}")
+    errors = [e for c in picks for e in pick_errors(c, s)]
+    if errors:
+        sys.exit("Refused:\n  " + "\n  ".join(errors))
     cur = con.execute(
         "INSERT INTO runs (run_date, kind, playbook_version, regime, market_json, summary, created_at)"
         " VALUES (?,?,?,?,?,?,?)",
-        (d["trade_date"], "morning", v, d.get("regime"), json.dumps(d.get("market", {})), d.get("summary"), now()),
+        (d["trade_date"], kind, v, d.get("regime"), json.dumps(d.get("market", {})), d.get("summary"), now()),
     )
     run_id = cur.lastrowid
-    picks = [c for c in d.get("candidates", []) if c.get("selected")]
-    if len(picks) > s["max_picks"]:
-        sys.exit(f"Refused: {len(picks)} picks exceeds max_picks={s['max_picks']}")
-    errors = []
-    for c in picks:
-        if not c.get("gate_passed"):
-            errors.append(f"{c['ticker']}: a pick must pass the long-term gate")
-        for k in ("entry", "stop", "t1", "t2", "entry_type", "confidence"):
-            if c.get(k) in (None, ""):
-                errors.append(f"{c['ticker']}: pick is missing {k}")
-        if c.get("entry") and c.get("stop") and c["stop"] >= c["entry"]:
-            errors.append(f"{c['ticker']}: stop must be below entry (long only)")
-        elif c.get("entry") and c.get("stop") and c.get("t1"):
-            risk = c["entry"] - c["stop"]
-            cost_r = c["entry"] * costs_pct_for(c["region"], s, c.get("costs_pct")) / 100 / risk
-            net_t1 = (c["t1"] - c["entry"]) / risk - cost_r
-            if net_t1 < s.get("min_net_t1_r", 1.0):
-                errors.append(f"{c['ticker']}: T1 is only {net_t1:.2f}R after costs ({cost_r:.2f}R); needs "
-                              f">= {s.get('min_net_t1_r', 1.0)}R. Widen the target if justified, or drop the pick.")
-    if errors:
-        con.rollback()
-        sys.exit("Refused:\n  " + "\n  ".join(errors))
     def insert(c, is_control=0):
         con.execute(
             """INSERT OR REPLACE INTO candidates (run_id, trade_date, playbook_version, ticker, exchange, region,
@@ -218,14 +234,62 @@ def cmd_log_morning(path):
     # Chosen by code, not by Claude, so it measures whether the selection adds value.
     pool = [c for c in d.get("candidates", []) if c.get("gate_passed") and c.get("atr_pct")]
     control = None
-    if pool:
+    has_control = con.execute("SELECT 1 FROM candidates WHERE trade_date = ? AND is_control = 1",
+                              (d["trade_date"],)).fetchone()
+    if pool and not has_control:
         ctl = dict(random.Random(d["trade_date"]).choice(pool))
         ctl.update(selected=False, reject_reason="control", entry_type="open", entry=None, stop=None, t1=None,
                    t2=None, confidence=None, fallback_level=None, thesis=None)
         insert(ctl, is_control=1)
         control = ctl["ticker"].upper()
     con.commit()
-    print(f"Logged run {run_id} ({v}): {n} candidates, {len(picks)} picks, control = {control or 'none (no ATR data)'}")
+    ctl_msg = control or ("already set this morning" if has_control else "none (no ATR data)")
+    print(f"Logged {kind} run {run_id} ({v}): {n} candidates, {len(picks)} picks, control = {ctl_msg}")
+
+
+def cmd_revise(path):
+    """JSON: [{candidate_id, action: "update"|"cancel", entry?, stop?, t1?, t2?, entry_type?, reason}]
+    Midday changes to today's unscored picks. Updates must still pass every pick check (incl. costs).
+    A cancelled pick becomes a reject ('cancelled-midday'), so the filter audit shows if cancelling helped."""
+    con = connect()
+    _, s = current_version(con)
+    for r in load_json(path):
+        c = con.execute("""SELECT c.* FROM candidates c LEFT JOIN outcomes o USING (candidate_id)
+                           WHERE c.candidate_id = ? AND c.selected = 1 AND o.candidate_id IS NULL""",
+                        (r["candidate_id"],)).fetchone()
+        if not c:
+            print(f"skip {r['candidate_id']}: not an open, unscored pick")
+            continue
+        c = dict(c)
+        old = {k: c[k] for k in ("entry_type", "entry", "stop", "t1", "t2")}
+        if r["action"] == "cancel":
+            con.execute("UPDATE candidates SET selected = 0, reject_reason = 'cancelled-midday' WHERE candidate_id = ?",
+                        (c["candidate_id"],))
+            new = None
+        else:
+            new = {k: r.get(k, c[k]) for k in old}
+            errs = pick_errors({**c, **new, "gate_passed": c["gate_passed"]}, s)
+            if errs:
+                print("refused: " + "; ".join(errs))
+                continue
+            con.execute("UPDATE candidates SET entry_type=?, entry=?, stop=?, t1=?, t2=? WHERE candidate_id=?",
+                        (new["entry_type"], new["entry"], new["stop"], new["t1"], new["t2"], c["candidate_id"]))
+        con.execute("INSERT INTO revisions (candidate_id, revised_at, action, old_json, new_json, reason)"
+                    " VALUES (?,?,?,?,?,?)", (c["candidate_id"], now(), r["action"], json.dumps(old),
+                                              json.dumps(new) if new else None, r.get("reason")))
+        print(f"{c['ticker']}: {r['action']} recorded")
+    con.commit()
+
+
+def cmd_today(trade_date=None):
+    """Today's picks and control with their current plans (for the midday run)."""
+    con = connect()
+    d = trade_date or date.today().isoformat()
+    rows = con.execute("""SELECT candidate_id, ticker, exchange, region, selected, is_control, entry_type, entry, stop,
+                                 t1, t2, confidence, costs_pct, reject_reason FROM candidates
+                          WHERE trade_date = ? AND (selected = 1 OR is_control = 1 OR reject_reason = 'cancelled-midday')
+                          ORDER BY region, candidate_id""", (d,)).fetchall()
+    print(json.dumps([dict(r) for r in rows], indent=2))
 
 
 def cmd_pending(days=7):
@@ -476,9 +540,9 @@ def render_scorecard(s):
 def compute_proposals(con):
     v, settings = current_version(con)
     picks = _trades(con, 1)
-    proposals = []
+    proposals, forming = [], []
     if len(picks) < MIN_TRADES_TUNE:
-        return {"version": v, "filled_trades": len(picks), "proposals": [], "system_alert": None,
+        return {"version": v, "filled_trades": len(picks), "proposals": [], "system_alert": None, "forming": [],
                 "note": f"Not enough evidence yet: {len(picks)}/{MIN_TRADES_TUNE} filled trades."}
     for name, f in SEGMENTS.items():
         if name in ("version", "weekday"):   # weekday patterns are almost always noise
@@ -489,6 +553,11 @@ def compute_proposals(con):
         for k, ts in groups.items():
             rest = [t for t in picks if (f(t) or "unknown") != k]
             if len(ts) < MIN_TRADES_TUNE or len(rest) < MIN_TRADES_TUNE:
+                if len(ts) >= 3 and rest:
+                    a0, b0 = summarise(ts), summarise(rest)
+                    if abs(a0["avg_r"] - b0["avg_r"]) >= MIN_EDGE_R:
+                        forming.append({"segment": f"{name}:{k}", "trades": len(ts), "needed": MIN_TRADES_TUNE,
+                                        "avg_r": a0["avg_r"], "rest_avg_r": b0["avg_r"]})
                 continue
             a, b = summarise(ts), summarise(rest)
             edge = a["avg_r"] - b["avg_r"]
@@ -531,8 +600,9 @@ def compute_proposals(con):
         alert.append(f"SYSTEM ALERT: picks ({overall['avg_r']:+.2f}R) are not beating the random control group "
                      f"({ctl['avg_r']:+.2f}R over {ctl['n']} trades). The stock selection is not adding value yet.")
     alert = " ".join(alert) or None
+    forming.sort(key=lambda f: -f["trades"])
     return {"version": v, "filled_trades": len(picks), "overall": overall, "system_alert": alert,
-            "proposals": proposals}
+            "proposals": proposals, "forming": forming[:8]}
 
 
 def cmd_propose():
@@ -697,6 +767,8 @@ def main(argv):
     table = {
         "init": lambda: cmd_init(), "settings": lambda: cmd_settings(),
         "log-morning": lambda: cmd_log_morning(args[0]),
+        "log-midday": lambda: cmd_log_morning(args[0], kind="midday"),
+        "revise": lambda: cmd_revise(args[0]), "today": lambda: cmd_today(args[0] if args else None),
         "pending": lambda: cmd_pending(args[0] if args else 7),
         "score": lambda: cmd_score(args[0]), "stats": lambda: cmd_stats("--json" in args),
         "propose": lambda: cmd_propose(), "apply-change": lambda: cmd_apply_change(args[0]),

@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS playbook_versions (
 CREATE TABLE IF NOT EXISTS runs (
     run_id           INTEGER PRIMARY KEY AUTOINCREMENT,
     run_date         TEXT NOT NULL,           -- trading date, ISO
-    kind             TEXT NOT NULL CHECK (kind IN ('morning','evening')),
+    kind             TEXT NOT NULL CHECK (kind IN ('morning','midday','evening')),
     playbook_version TEXT NOT NULL REFERENCES playbook_versions(version),
     regime           TEXT CHECK (regime IN ('Risk-on','Neutral','Risk-off') OR regime IS NULL),
     market_json      TEXT,                    -- VIX, futures, Asia close, calendar events...
@@ -105,6 +105,17 @@ CREATE TABLE IF NOT EXISTS changes (
     review_result  TEXT CHECK (review_result IN ('kept','reverted') OR review_result IS NULL),
     reviewed_at    TEXT,
     review_evidence_json TEXT
+);
+
+-- Midday revisions to a pick's plan (or cancellations), with the original kept for audit.
+CREATE TABLE IF NOT EXISTS revisions (
+    revision_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id  INTEGER NOT NULL REFERENCES candidates(candidate_id),
+    revised_at    TEXT NOT NULL,
+    action        TEXT NOT NULL CHECK (action IN ('update','cancel')),
+    old_json      TEXT NOT NULL,
+    new_json      TEXT,
+    reason        TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_cand_date ON candidates(trade_date);
