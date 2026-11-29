@@ -1,0 +1,2 @@
+{"from_proposal": "gap:4%+", "setting": "gap_pct_max", "new_value": 3.5,
+ "rationale": "Picks gapping 4%+ faded: tighten the max gap one step"}

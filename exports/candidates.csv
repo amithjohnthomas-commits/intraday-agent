@@ -1,0 +1,1 @@
+candidate_id,run_id,trade_date,playbook_version,ticker,exchange,region,sector,catalyst_type,catalyst,gap_pct,atr_pct,prev_close,fundamentals_json,gate_passed,intraday_score,selected,reject_reason,entry_type,entry,stop,t1,t2,confidence,fallback_level,thesis

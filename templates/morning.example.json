@@ -1,0 +1,22 @@
+{
+  "trade_date": "2026-12-01",
+  "regime": "Neutral",
+  "market": {"vix": 16.2, "spx_futures_pct": 0.3, "ftse_futures_pct": 0.1, "nikkei_pct": 0.8,
+             "events": ["US ISM manufacturing 15:00 UK"]},
+  "summary": "Mildly positive futures, calm VIX.",
+  "candidates": [
+    {"ticker": "EXAMPLE", "exchange": "NASDAQ", "region": "US", "sector": "Technology",
+     "catalyst_type": "earnings", "catalyst": "Beat and raised FY guidance", "gap_pct": 2.1, "atr_pct": 2.4,
+     "prev_close": 100.0,
+     "fundamentals": {"mcap_bn": 120, "nd_ebitda": 0.4, "roic_pct": 22, "fpe_vs_5y": 1.1, "fcf_pos_years_of_4": 4},
+     "gate_passed": true, "intraday_score": 8, "selected": true, "reject_reason": null,
+     "entry_type": "breakout", "entry": 102.6, "stop": 100.9, "t1": 105.15, "t2": 106.85,
+     "confidence": "High", "fallback_level": 95.0, "thesis": "Dominant franchise, compounding FCF"},
+    {"ticker": "NEARMISS", "exchange": "LSE", "region": "UK", "sector": "Industrials",
+     "catalyst_type": "upgrade", "gap_pct": 6.8, "prev_close": 1250.0,
+     "gate_passed": true, "intraday_score": 6, "selected": false, "reject_reason": "gap>6%",
+     "entry_type": "breakout", "entry": 1340, "stop": 1318, "t1": 1373, "t2": 1395},
+    {"ticker": "FAILGATE", "exchange": "XETRA", "region": "Europe", "catalyst_type": "contract-news",
+     "gap_pct": 1.5, "prev_close": 40.0, "gate_passed": false, "selected": false, "reject_reason": "gate:debt"}
+  ]
+}
