@@ -13,6 +13,10 @@ Two scheduled Claude runs use it:
 
 Each run commits and pushes `data/` and `exports/` when it finishes.
 
+## Costs and the control group
+- Every result is **net of Trading 212 ISA costs**: 0.5% stamp duty on UK buys, 0.15% FX each way on US/EU stocks, plus an estimated spread. Picks whose first target doesn't clear 1R after costs are refused.
+- Each day the code picks one **random** gate-passing stock and trades it mechanically (buy at the open, 1× ATR stop, same targets). If the agent's picks don't beat this control group over time, the stock selection isn't adding value, and the system says so.
+
 ## Why the maths lives in code
 - Scoring is deterministic and conservative: if a day hit both the stop and a target in an unknown order, it counts as the stop.
 - Learning needs ≥10 trades, a ≥0.3R edge **and** a Welch t-stat ≥ 2. Weekday patterns are ignored.

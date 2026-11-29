@@ -23,6 +23,7 @@ Commands
 import csv
 import json
 import os
+import random
 import sqlite3
 import sys
 from datetime import date, datetime, timezone
@@ -59,6 +60,11 @@ DEFAULT_SETTINGS = {
     "risk_per_trade_pct": 0.5,
     "favoured_catalysts": ["earnings", "upgrade", "contract-news"],
     "avoided_setups": ["gap > skip level", "M&A targets", "earnings during session"],
+    # Trading 212 Stocks ISA costs (round trip, as % of price)
+    "cost_uk_stamp_duty_pct": 0.5,       # SDRT on UK share purchases
+    "cost_fx_pct_per_side": 0.15,        # FX fee on non-GBP buys and sells
+    "cost_spread_pct_round_trip": 0.10,  # estimated bid/ask + slippage for large caps
+    "min_net_t1_r": 1.0,                 # T1 must still be >= 1.0R after costs
     "segment_rules": {},   # learned, e.g. {"region:Europe": "max 1 pick", "catalyst:upgrade": "require score >= 7"}
 }
 
@@ -76,6 +82,10 @@ PROTECTED = {
     "max_per_sector": "down",
     "risk_per_trade_pct": "down",
     "riskoff_max_picks": "down",
+    "cost_uk_stamp_duty_pct": "lock",
+    "cost_fx_pct_per_side": "lock",
+    "cost_spread_pct_round_trip": "up",
+    "min_net_t1_r": "up",
 }
 
 # Learning rules
@@ -109,6 +119,17 @@ def current_version(con):
     if not row:
         sys.exit("No current playbook version. Run: agent.py init")
     return row["version"], json.loads(row["settings_json"])
+
+
+def costs_pct_for(region, s, override=None):
+    """Round-trip trading costs as % of price for a Trading 212 GBP ISA."""
+    spread = s.get("cost_spread_pct_round_trip", 0.10)
+    if region == "UK":
+        base = s.get("cost_uk_stamp_duty_pct", 0.5) + spread
+    else:
+        base = 2 * s.get("cost_fx_pct_per_side", 0.15) + spread
+    # An override may only make costs MORE conservative, never cheaper.
+    return round(max(base, override or 0), 3)
 
 
 def next_version(v):
@@ -164,26 +185,47 @@ def cmd_log_morning(path):
                 errors.append(f"{c['ticker']}: pick is missing {k}")
         if c.get("entry") and c.get("stop") and c["stop"] >= c["entry"]:
             errors.append(f"{c['ticker']}: stop must be below entry (long only)")
+        elif c.get("entry") and c.get("stop") and c.get("t1"):
+            risk = c["entry"] - c["stop"]
+            cost_r = c["entry"] * costs_pct_for(c["region"], s, c.get("costs_pct")) / 100 / risk
+            net_t1 = (c["t1"] - c["entry"]) / risk - cost_r
+            if net_t1 < s.get("min_net_t1_r", 1.0):
+                errors.append(f"{c['ticker']}: T1 is only {net_t1:.2f}R after costs ({cost_r:.2f}R); needs "
+                              f">= {s.get('min_net_t1_r', 1.0)}R. Widen the target if justified, or drop the pick.")
     if errors:
         con.rollback()
         sys.exit("Refused:\n  " + "\n  ".join(errors))
-    n = 0
-    for c in d.get("candidates", []):
+    def insert(c, is_control=0):
         con.execute(
             """INSERT OR REPLACE INTO candidates (run_id, trade_date, playbook_version, ticker, exchange, region,
                sector, catalyst_type, catalyst, gap_pct, atr_pct, prev_close, fundamentals_json, gate_passed,
                intraday_score, selected, reject_reason, entry_type, entry, stop, t1, t2, confidence,
-               fallback_level, thesis) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               fallback_level, thesis, is_control, costs_pct)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, d["trade_date"], v, c["ticker"].upper(), c["exchange"], c["region"], c.get("sector"),
              c.get("catalyst_type"), c.get("catalyst"), c.get("gap_pct"), c.get("atr_pct"), c.get("prev_close"),
              json.dumps(c.get("fundamentals", {})), int(bool(c.get("gate_passed"))), c.get("intraday_score"),
              int(bool(c.get("selected"))), c.get("reject_reason"), c.get("entry_type"), c.get("entry"),
              c.get("stop"), c.get("t1"), c.get("t2"), c.get("confidence"), c.get("fallback_level"),
-             c.get("thesis")),
+             c.get("thesis"), is_control, costs_pct_for(c["region"], s, c.get("costs_pct"))),
         )
+
+    n = 0
+    for c in d.get("candidates", []):
+        insert(c)
         n += 1
+    # Control group: one RANDOM gate-passing stock, traded mechanically (buy at the open, 1x ATR stop).
+    # Chosen by code, not by Claude, so it measures whether the selection adds value.
+    pool = [c for c in d.get("candidates", []) if c.get("gate_passed") and c.get("atr_pct")]
+    control = None
+    if pool:
+        ctl = dict(random.Random(d["trade_date"]).choice(pool))
+        ctl.update(selected=False, reject_reason="control", entry_type="open", entry=None, stop=None, t1=None,
+                   t2=None, confidence=None, fallback_level=None, thesis=None)
+        insert(ctl, is_control=1)
+        control = ctl["ticker"].upper()
     con.commit()
-    print(f"Logged run {run_id} ({v}): {n} candidates, {len(picks)} picks")
+    print(f"Logged run {run_id} ({v}): {n} candidates, {len(picks)} picks, control = {control or 'none (no ATR data)'}")
 
 
 def cmd_pending(days=7):
@@ -191,7 +233,7 @@ def cmd_pending(days=7):
     con = connect()
     rows = con.execute(
         """SELECT c.candidate_id, c.trade_date, c.ticker, c.exchange, c.region, c.selected,
-                  c.entry IS NOT NULL AS has_plan, c.reject_reason
+                  c.entry IS NOT NULL AS has_plan, c.reject_reason, c.is_control
            FROM candidates c LEFT JOIN outcomes o USING (candidate_id)
            WHERE o.candidate_id IS NULL AND c.trade_date >= date('now', ?)
            ORDER BY c.trade_date, c.selected DESC, has_plan DESC""", (f"-{int(days)} days",)
@@ -199,16 +241,37 @@ def cmd_pending(days=7):
     print(json.dumps([dict(r) for r in rows], indent=2))
 
 
-def score_trade(c, o):
-    """Deterministic, conservative scoring from daily OHLC (+ optional first_hit)."""
-    res = {"filled": None, "fill_price": None, "outcome": "Unscored", "r_multiple": None, "ambiguous": 0}
+def score_trade(c, o, s=None):
+    """Deterministic, conservative scoring from daily OHLC (+ optional first_hit), net of costs."""
+    res = score_gross(c, o, s or DEFAULT_SETTINGS)
+    if res["r_gross"] is not None and res["filled"]:
+        risk = res["plan"]["entry"] - res["plan"]["stop"]
+        res["cost_r"] = round(res["fill_price"] * (c.get("costs_pct") or 0) / 100 / risk, 2)
+        res["r_multiple"] = round(res["r_gross"] - res["cost_r"], 2)
+    elif res["r_gross"] is not None:
+        res["cost_r"], res["r_multiple"] = 0.0, res["r_gross"]
+    return res
+
+
+def score_gross(c, o, s):
+    res = {"filled": None, "fill_price": None, "outcome": "Unscored", "r_gross": None, "r_multiple": None,
+           "cost_r": None, "ambiguous": 0, "plan": None}
+    if c["entry_type"] == "open":  # control trade: mechanical plan from the open and ATR
+        if not c.get("atr_pct"):
+            return res
+        risk = o["open"] * c["atr_pct"] / 100
+        c = dict(c, entry=o["open"], stop=o["open"] - risk, t1=o["open"] + s["t1_r"] * risk,
+                 t2=o["open"] + s["t2_r"] * risk)
     if c["entry"] is None or c["stop"] is None:
         return res
     entry, stop, t1, t2 = c["entry"], c["stop"], c["t1"], c["t2"]
+    res["plan"] = {"entry": entry, "stop": stop, "t1": t1, "t2": t2}
     risk = entry - stop
     if risk <= 0:
         return res
-    if c["entry_type"] == "limit":
+    if c["entry_type"] == "open":
+        filled, fill = True, o["open"]
+    elif c["entry_type"] == "limit":
         filled = o["low"] <= entry
         fill = min(entry, o["open"]) if filled else None
     else:  # breakout buy-stop
@@ -216,7 +279,7 @@ def score_trade(c, o):
         fill = max(entry, o["open"]) if filled else None
     res["filled"] = int(filled)
     if not filled:
-        res.update(outcome="No fill", r_multiple=0.0)
+        res.update(outcome="No fill", r_gross=0.0)
         return res
     res["fill_price"] = fill
     hit_stop = o["low"] <= stop
@@ -229,19 +292,20 @@ def score_trade(c, o):
             res["ambiguous"] = int(o.get("first_hit") is None)
             hit_t1 = hit_t2 = False
     if hit_stop:
-        res.update(outcome="Stop", r_multiple=round((stop - fill) / risk, 2))
+        res.update(outcome="Stop", r_gross=round((stop - fill) / risk, 2))
     elif hit_t2:
-        res.update(outcome="T2", r_multiple=round(((t1 - fill) + (t2 - fill)) / 2 / risk, 2))
+        res.update(outcome="T2", r_gross=round(((t1 - fill) + (t2 - fill)) / 2 / risk, 2))
     elif hit_t1:  # half at T1, half at the close (time stop)
-        res.update(outcome="T1", r_multiple=round(((t1 - fill) + (o["close"] - fill)) / 2 / risk, 2))
+        res.update(outcome="T1", r_gross=round(((t1 - fill) + (o["close"] - fill)) / 2 / risk, 2))
     else:
-        res.update(outcome="Time exit", r_multiple=round((o["close"] - fill) / risk, 2))
+        res.update(outcome="Time exit", r_gross=round((o["close"] - fill) / risk, 2))
     return res
 
 
 def cmd_score(path):
     """JSON: [{candidate_id, open, high, low, close, first_hit?, index_return_pct?, post_mortem?, data_source}]"""
     con = connect()
+    _, s = current_version(con)
     out = []
     for o in load_json(path):
         c = con.execute("SELECT * FROM candidates WHERE candidate_id = ?", (o["candidate_id"],)).fetchone()
@@ -251,27 +315,35 @@ def cmd_score(path):
         if not (o["low"] <= min(o["open"], o["close"]) and o["high"] >= max(o["open"], o["close"])):
             print(f"skip {c['ticker']}: OHLC inconsistent {o}")
             continue
-        r = score_trade(dict(c), o)
+        r = score_trade(dict(c), o, s)
+        if r["plan"] and c["entry_type"] == "open":   # store the mechanical plan for transparency
+            con.execute("UPDATE candidates SET entry=?, stop=?, t1=?, t2=? WHERE candidate_id=?",
+                        (round(r["plan"]["entry"], 4), round(r["plan"]["stop"], 4), round(r["plan"]["t1"], 4),
+                         round(r["plan"]["t2"], 4), c["candidate_id"]))
         otc = round((o["close"] / o["open"] - 1) * 100, 2)
         dr = round((o["close"] / c["prev_close"] - 1) * 100, 2) if c["prev_close"] else None
         con.execute(
-            """INSERT OR REPLACE INTO outcomes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT OR REPLACE INTO outcomes (candidate_id, open, high, low, close, first_hit, index_return_pct,
+               filled, fill_price, outcome, r_multiple, r_gross, cost_r, ambiguous, open_to_close_pct,
+               day_return_pct, post_mortem, data_source, scored_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (c["candidate_id"], o["open"], o["high"], o["low"], o["close"], o.get("first_hit"),
-             o.get("index_return_pct"), r["filled"], r["fill_price"], r["outcome"], r["r_multiple"],
-             r["ambiguous"], otc, dr, o.get("post_mortem"), o.get("data_source"), now()),
+             o.get("index_return_pct"), r["filled"], r["fill_price"], r["outcome"], r["r_multiple"], r["r_gross"],
+             r["cost_r"], r["ambiguous"], otc, dr, o.get("post_mortem"), o.get("data_source"), now()),
         )
-        out.append({"ticker": c["ticker"], "selected": c["selected"], **r, "open_to_close_pct": otc})
+        r.pop("plan", None)
+        out.append({"ticker": c["ticker"], "selected": c["selected"], "control": c["is_control"], **r,
+                    "open_to_close_pct": otc})
     con.commit()
     print(json.dumps(out, indent=2))
 
 
 # ---- Stats -------------------------------------------------------------------
-def _trades(con, selected=1):
+def _trades(con, selected=1, control=0):
     return [dict(r) for r in con.execute(
         """SELECT c.*, o.*, r.regime, strftime('%w', c.trade_date) AS dow
            FROM candidates c JOIN outcomes o USING (candidate_id) JOIN runs r USING (run_id)
-           WHERE c.selected = ? AND o.filled = 1 AND o.r_multiple IS NOT NULL
-           ORDER BY c.trade_date, c.candidate_id""", (selected,))]
+           WHERE c.selected = ? AND c.is_control = ? AND o.filled = 1 AND o.r_multiple IS NOT NULL
+           ORDER BY c.trade_date, c.candidate_id""", (selected, control))]
 
 
 def summarise(rs):
@@ -310,6 +382,7 @@ SEGMENTS = {
 def compute_stats(con):
     picks = _trades(con, 1)
     shadows = _trades(con, 0)
+    controls = _trades(con, 0, control=1)
     R = [t["r_multiple"] for t in picks]
     streak = worst = 0
     for r in R:
@@ -333,15 +406,22 @@ def compute_stats(con):
                   AVG(CASE WHEN o.filled = 1 THEN o.r_multiple END) AS shadow_avg_r,
                   SUM(CASE WHEN o.filled = 1 THEN 1 ELSE 0 END) AS shadow_n
            FROM candidates c JOIN outcomes o USING (candidate_id)
-           WHERE c.selected = 0 GROUP BY c.reject_reason"""):
+           WHERE c.selected = 0 AND c.is_control = 0 GROUP BY c.reject_reason"""):
         audit[r["reason"] or "unspecified"] = {
             "n": r["n"], "avg_open_to_close_pct": round(r["avg_otc"], 2) if r["avg_otc"] is not None else None,
             "shadow_trades": r["shadow_n"],
             "shadow_avg_r": round(r["shadow_avg_r"], 3) if r["shadow_avg_r"] is not None else None}
     pick_otc = con.execute("""SELECT AVG(o.open_to_close_pct) FROM candidates c JOIN outcomes o USING (candidate_id)
                               WHERE c.selected = 1""").fetchone()[0]
+    sp, sc = summarise(picks), summarise(controls)
+    costs = [t["cost_r"] for t in picks if t["cost_r"] is not None]
+    gross = [t["r_gross"] for t in picks if t["r_gross"] is not None]
     return {
-        "overall": {"picks_logged": logged, "no_fills": nofill, **summarise(picks),
+        "control": {**sc, "picks_minus_control_r": round(sp["avg_r"] - sc["avg_r"], 3)
+                    if sp["avg_r"] is not None and sc["avg_r"] is not None else None},
+        "overall": {"picks_logged": logged, "no_fills": nofill, **sp,
+                    "avg_r_before_costs": round(mean(gross), 3) if gross else None,
+                    "avg_cost_r": round(mean(costs), 3) if costs else None,
                     "max_losing_streak": worst, "ambiguous_scored_as_stop": amb,
                     "avg_index_return_pct_on_trade_days": round(mean(idx), 2) if idx else None,
                     "picks_avg_open_to_close_pct": round(pick_otc, 2) if pick_otc is not None else None},
@@ -370,7 +450,12 @@ def render_scorecard(s):
     lines = ["| Measure | Value |", "|---|---|",
              f"| Picks logged | {o['picks_logged']} |", f"| Filled trades | {o['n']} |",
              f"| No fills | {o['no_fills']} |", f"| Win rate | {fmt(o['win_rate'], True)} |",
-             f"| Average R (expectancy) | {fmt(o['avg_r'])} |", f"| Total R | {fmt(o['total_r'])} |",
+             f"| Average R after costs (expectancy) | {fmt(o['avg_r'])} |",
+             f"| Average R before costs | {fmt(o['avg_r_before_costs'])} |",
+             f"| Average cost per trade (R) | {fmt(o['avg_cost_r'])} |",
+             f"| Total R after costs | {fmt(o['total_r'])} |",
+             f"| Random control: trades / avg R | {s['control']['n']} / {fmt(s['control']['avg_r'])} |",
+             f"| Picks minus random control (R) | {fmt(s['control']['picks_minus_control_r'])} |",
              f"| Max losing streak | {o['max_losing_streak']} |",
              f"| Ambiguous days scored as stop | {o['ambiguous_scored_as_stop']} |",
              f"| Picks avg open→close % | {fmt(o['picks_avg_open_to_close_pct'])} |",
@@ -437,10 +522,15 @@ def compute_proposals(con):
             })
     proposals.sort(key=lambda p: (not p["evidence_ok"], -abs(p.get("edge_r", 0))))
     overall = summarise(picks)
-    alert = None
+    alert = []
     if len(picks) >= SYSTEM_ALERT_TRADES and overall["avg_r"] < 0:
-        alert = (f"SYSTEM ALERT: after {len(picks)} filled trades the overall expectancy is {overall['avg_r']:+.2f}R. "
-                 "The strategy is losing money. Tell Amith clearly and recommend he stays on paper trading.")
+        alert.append(f"SYSTEM ALERT: after {len(picks)} filled trades the expectancy after costs is "
+                     f"{overall['avg_r']:+.2f}R. The strategy is losing money; stay on paper trading.")
+    ctl = summarise(_trades(con, 0, control=1))
+    if len(picks) >= SYSTEM_ALERT_TRADES and ctl["n"] >= 20 and overall["avg_r"] <= ctl["avg_r"]:
+        alert.append(f"SYSTEM ALERT: picks ({overall['avg_r']:+.2f}R) are not beating the random control group "
+                     f"({ctl['avg_r']:+.2f}R over {ctl['n']} trades). The stock selection is not adding value yet.")
+    alert = " ".join(alert) or None
     return {"version": v, "filled_trades": len(picks), "overall": overall, "system_alert": alert,
             "proposals": proposals}
 

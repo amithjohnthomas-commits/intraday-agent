@@ -1,6 +1,6 @@
 # Runbook for the scheduled runs
 
-Amith is UK-based (Europe/London time) and trades through Trading 212 (Invest and ISA: long only, no leverage, no shorting). He reads everything on his phone, so messages must be compact.
+Amith is UK-based (Europe/London time) and trades through a **Trading 212 Stocks & Shares ISA** in GBP: long only, no leverage, no shorting. Costs are real and are counted in every result: 0.5% stamp duty on UK share buys, 0.15% FX fee on each buy and sell of non-GBP stocks, plus an estimated spread. Losses in an ISA permanently use up tax-free allowance, so be selective. He reads everything on his phone, so messages must be compact.
 
 **The database is the source of truth.** Never invent a number. If you can't verify a figure, say so or drop the stock. All scoring and learning maths is done by `agent.py`. Never calculate win rates or R yourself, and never edit `data/intraday.db` other than through `agent.py`.
 
@@ -57,6 +57,8 @@ Verify on stockanalysis.com, company filings or reputable financial sites.
 Score each 1–10 (`intraday_score`). Take at most `max_picks` picks, with at most `max_per_sector` per sector, ideally mixing regions.
 
 ### 5. Trade plan per pick
+**Costs first.** Round-trip costs as % of price: UK = `cost_uk_stamp_duty_pct` + `cost_spread_pct_round_trip` (≈0.6%); US/Europe = 2 × `cost_fx_pct_per_side` + spread (≈0.4%). In R, that's costs ÷ (entry − stop) × entry. T1 must still be at least `min_net_t1_r` R **after** costs, or `log-morning` will refuse the pick. In practice, tight-stop UK trades rarely pay. A UK pick needs a wider expected range (higher ATR) to be worth the stamp duty.
+
 - `entry_type`: `breakout` (buy-stop above the first-15-minute high or a level) or `limit` (pullback to VWAP or a level). Give an exact `entry` price and say which price the levels are based on.
 - `stop`: below the opening-range low or about 1× ATR. Must be below the entry.
 - `t1` = entry + `t1_r` × (entry − stop); `t2` = entry + `t2_r` × (entry − stop)
@@ -70,7 +72,8 @@ Write `/tmp/morning.json` in the shape of `templates/morning.example.json`, then
 - `region` is one of UK / Europe / US / Other. `catalyst_type` is one of earnings / upgrade / contract-news / sector / other.
 - Every reject needs a `reject_reason` from this list: `gate:mcap`, `gate:fcf`, `gate:debt`, `gate:roic`, `gate:valuation`, `gate:event`, `gate:other`, `liquidity`, `volatility`, `gap<min`, `gap>max`, `gap>skip`, `earnings-today`, `sector-cap`, `regime`, `segment-rule`, `rank`.
 - For the 2–3 best rejects that passed the gate, also give a full shadow plan (entry_type, entry, stop, t1, t2). This is how the agent learns whether its filters cost it winners.
-- Include `prev_close` for every candidate. Put the key gate numbers in `fundamentals`.
+- Include `prev_close` AND `atr_pct` for every candidate. The code picks one random gate-passing candidate each day as the **control trade** (buy at the open, 1× ATR stop), so it needs `atr_pct`. Put the key gate numbers in `fundamentals`.
+- `log-morning` prints which stock is today's control. Don't mention it in the brief, and never let it influence your picks.
 
 Then do the Finishing steps.
 
@@ -91,8 +94,8 @@ Include source links for the news and figures.
 **Goal:** score what actually happened, then let the code decide whether anything should change.
 
 ### 1. Score
-- `python3 agent.py pending` lists the unscored candidates from the last 7 days.
-- For each one, find the actual open, high, low and close for its trade date using web search (stockanalysis.com, exchange or company sites, reputable financial press). Do picks first, then rejects with shadow plans, then other rejects. Stop at about 25 lookups; whatever's left is retried tomorrow.
+- `python3 agent.py pending` lists the unscored candidates from the last 7 days. A row with `is_control: 1` is the random control trade. Give it the same OHLC as its twin row for that ticker. The code works out its plan and result.
+- For each one, find the actual open, high, low and close for its trade date using web search (stockanalysis.com, exchange or company sites, reputable financial press). Do picks first, then the control, then rejects with shadow plans, then other rejects. Stop at about 25 lookups; whatever's left is retried tomorrow.
 - If intraday data shows whether the stop or the target was hit first, set `first_hit` to `stop` or `target`. Otherwise leave it null, and the code assumes the stop.
 - `index_return_pct`: the day's % change of the FTSE 100 (UK), STOXX Europe 600 (Europe) or S&P 500 (US).
 - `post_mortem`: a few words, e.g. "gap faded at open", "clean breakout", "sector sold off".
@@ -119,7 +122,7 @@ Then do the Finishing steps.
 
 ### 5. Message to Amith (SendUserMessage)
 1. Today: each pick, its outcome and R, and the day's total R (or "no trades today")
-2. Running totals from `stats`: filled trades, win rate, average R, total R
+2. Running totals from `stats`: filled trades, win rate, average R after costs (and the average cost per trade), total R, and picks versus the random control group
 3. Learning: the change made or reverted and why, or "No rule changes (not enough evidence yet)"
 4. Fridays only: the best and worst segment, plus a filter-audit highlight
 5. Last line: "Scores use daily price data, so some outcomes are approximate."

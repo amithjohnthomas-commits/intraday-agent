@@ -1,1 +1,1 @@
-candidate_id,open,high,low,close,first_hit,index_return_pct,filled,fill_price,outcome,r_multiple,ambiguous,open_to_close_pct,day_return_pct,post_mortem,data_source,scored_at
+candidate_id,open,high,low,close,first_hit,index_return_pct,filled,fill_price,outcome,r_multiple,r_gross,cost_r,ambiguous,open_to_close_pct,day_return_pct,post_mortem,data_source,scored_at

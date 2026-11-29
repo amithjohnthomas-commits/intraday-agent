@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     selected         INTEGER NOT NULL,        -- 1 = a pick sent to Amith
     reject_reason    TEXT,                    -- e.g. 'gate:debt', 'gap>6%', 'liquidity', 'sector cap', 'rank'
     -- Trade plan (required for picks; optional "shadow" plan for near-miss rejects)
-    entry_type       TEXT CHECK (entry_type IN ('breakout','limit') OR entry_type IS NULL),
+    entry_type       TEXT CHECK (entry_type IN ('breakout','limit','open') OR entry_type IS NULL),
     entry            REAL,
     stop             REAL,
     t1               REAL,
@@ -52,8 +52,10 @@ CREATE TABLE IF NOT EXISTS candidates (
     confidence       TEXT CHECK (confidence IN ('High','Medium','Low') OR confidence IS NULL),
     fallback_level   REAL,
     thesis           TEXT,
-    UNIQUE (trade_date, ticker, exchange)
+    is_control       INTEGER NOT NULL DEFAULT 0,  -- 1 = random control trade (buy at open, 1x ATR stop)
+    costs_pct        REAL                         -- round-trip costs as % of price (stamp duty, FX, spread)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cand ON candidates(trade_date, ticker, exchange, is_control);
 
 -- What actually happened, for every candidate (picks and rejects).
 CREATE TABLE IF NOT EXISTS outcomes (
@@ -67,7 +69,9 @@ CREATE TABLE IF NOT EXISTS outcomes (
     filled         INTEGER,
     fill_price     REAL,
     outcome        TEXT,                      -- No fill / Stop / T1 / T2 / Time exit / Unscored
-    r_multiple     REAL,
+    r_multiple     REAL,                      -- NET of costs (this is what learning uses)
+    r_gross        REAL,                      -- before costs
+    cost_r         REAL,                      -- costs expressed in R
     ambiguous      INTEGER NOT NULL DEFAULT 0,
     open_to_close_pct REAL,
     day_return_pct REAL,                      -- close vs prev_close
