@@ -8,8 +8,8 @@ Two scheduled Claude runs use it:
 
 | Run | Time (UK) | Does |
 |---|---|---|
-| Morning picks | 06:40 Mon–Fri | `settings` → research → `log-morning` (picks + rejects) → brief |
-| Evening review | 21:40 Mon–Fri | `pending` → find prices → `score` → `reviews`/`review` → `propose` → maybe `apply-change` → `dashboard` |
+| Morning picks | 06:40 Mon–Fri | see RUNBOOK.md |
+| Evening review | 21:40 Mon–Fri | see RUNBOOK.md |
 
 Each run commits and pushes `data/` and `exports/` when it finishes.
 

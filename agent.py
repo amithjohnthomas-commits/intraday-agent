@@ -9,7 +9,7 @@ Commands
   init                         create the database with playbook v1.0
   settings                     print the current playbook version + settings (JSON)
   log-morning FILE.json        log a morning run: regime + every candidate (picks and rejects)
-  pending                      list candidates that still need an outcome
+  pending [DAYS]               candidates from the last DAYS (default 7) that still need an outcome
   score FILE.json              record actual prices for candidates and score them
   stats [--json]               scorecard: overall, by segment, by version, filter audit
   propose                      learning proposals that meet the Learning rules (JSON)
@@ -186,12 +186,15 @@ def cmd_log_morning(path):
     print(f"Logged run {run_id} ({v}): {n} candidates, {len(picks)} picks")
 
 
-def cmd_pending():
+def cmd_pending(days=7):
+    """Candidates without an outcome from the last `days` calendar days (older ones stay unscored)."""
     con = connect()
     rows = con.execute(
-        """SELECT c.candidate_id, c.trade_date, c.ticker, c.exchange, c.selected, c.entry IS NOT NULL AS has_plan
+        """SELECT c.candidate_id, c.trade_date, c.ticker, c.exchange, c.region, c.selected,
+                  c.entry IS NOT NULL AS has_plan, c.reject_reason
            FROM candidates c LEFT JOIN outcomes o USING (candidate_id)
-           WHERE o.candidate_id IS NULL ORDER BY c.trade_date, c.selected DESC"""
+           WHERE o.candidate_id IS NULL AND c.trade_date >= date('now', ?)
+           ORDER BY c.trade_date, c.selected DESC, has_plan DESC""", (f"-{int(days)} days",)
     ).fetchall()
     print(json.dumps([dict(r) for r in rows], indent=2))
 
@@ -370,16 +373,17 @@ def render_scorecard(s):
              f"| Average R (expectancy) | {fmt(o['avg_r'])} |", f"| Total R | {fmt(o['total_r'])} |",
              f"| Max losing streak | {o['max_losing_streak']} |",
              f"| Ambiguous days scored as stop | {o['ambiguous_scored_as_stop']} |",
-             f"| Picks avg open→close | {fmt(o['picks_avg_open_to_close_pct'])}% |",
-             f"| Index avg on trade days | {fmt(o['avg_index_return_pct_on_trade_days'])}% |",
-             "", "| Segment | Trades | Win rate | Avg R |", "|---|---|---|---|"]
-    for name, groups in s["segments"].items():
-        for k, v in groups.items():
-            lines.append(f"| {name}: {k} | {v['n']} | {fmt(v['win_rate'], True)} | {fmt(v['avg_r'])} |")
-    lines += ["", "**Filter audit (rejected stocks)**", "",
-              "| Reject reason | Stocks | Avg open→close % | Shadow trades | Shadow avg R |", "|---|---|---|---|---|"]
-    for k, v in s["filter_audit"].items():
-        lines.append(f"| {k} | {v['n']} | {fmt(v['avg_open_to_close_pct'])} | {v['shadow_trades']} | {fmt(v['shadow_avg_r'])} |")
+             f"| Picks avg open→close % | {fmt(o['picks_avg_open_to_close_pct'])} |",
+             f"| Index avg on trade days % | {fmt(o['avg_index_return_pct_on_trade_days'])} |", ""]
+    seg_rows = [f"| {name}: {k} | {v['n']} | {fmt(v['win_rate'], True)} | {fmt(v['avg_r'])} |"
+                for name, groups in s["segments"].items() for k, v in groups.items()]
+    lines += (["| Segment | Trades | Win rate | Avg R |", "|---|---|---|---|"] + seg_rows) if seg_rows \
+        else ["_No segment data yet._"]
+    lines += ["", "**Filter audit (rejected stocks)**", ""]
+    audit = [f"| {k} | {v['n']} | {fmt(v['avg_open_to_close_pct'])} | {v['shadow_trades']} | {fmt(v['shadow_avg_r'])} |"
+             for k, v in s["filter_audit"].items()]
+    lines += (["| Reject reason | Stocks | Avg open→close % | Shadow trades | Shadow avg R |", "|---|---|---|---|---|"]
+              + audit) if audit else ["_No rejected stocks scored yet._"]
     return "\n".join(lines)
 
 
@@ -561,19 +565,23 @@ def cmd_dashboard():
     for k, val in s.items():
         lock = " 🔒" if k in PROTECTED else ""
         out.append(f"| {k}{lock} | {json.dumps(val) if isinstance(val, (list, dict)) else val} |")
-    out += ["", "## Recent trades (last 15)", "",
-            "| Date | Ticker | Region | Catalyst | Conf | Entry | Stop | Outcome | R |", "|---|---|---|---|---|---|---|---|---|"]
+    out += ["", "## Recent trades (last 15)", ""]
+    hdr = ["| Date | Ticker | Region | Catalyst | Conf | Entry | Stop | Outcome | R |", "|---|---|---|---|---|---|---|---|---|"]
+    rows = []
     for r in con.execute(
         """SELECT c.trade_date, c.ticker, c.region, c.catalyst_type, c.confidence, c.entry, c.stop, o.outcome,
                   o.r_multiple, o.ambiguous FROM candidates c LEFT JOIN outcomes o USING (candidate_id)
            WHERE c.selected = 1 ORDER BY c.trade_date DESC, c.candidate_id DESC LIMIT 15"""):
         oc = (r["outcome"] or "Pending") + (" (ambiguous)" if r["ambiguous"] else "")
-        out.append(f"| {r['trade_date']} | {r['ticker']} | {r['region']} | {r['catalyst_type'] or '–'} | "
-                   f"{r['confidence'] or '–'} | {r['entry']} | {r['stop']} | {oc} | {fmt(r['r_multiple'])} |")
-    out += ["", "## Change log", "", "| Date | Version | Setting | Old → New | Review |", "|---|---|---|---|---|"]
-    for r in con.execute("SELECT * FROM changes ORDER BY change_id DESC"):
-        out.append(f"| {r['change_date']} | {r['from_version']}→{r['to_version']} | {r['setting']} | "
-                   f"{r['old_value']} → {r['new_value']} | {r['review_result'] or 'open'} |")
+        rows.append(f"| {r['trade_date']} | {r['ticker']} | {r['region']} | {r['catalyst_type'] or '–'} | "
+                    f"{r['confidence'] or '–'} | {r['entry']} | {r['stop']} | {oc} | {fmt(r['r_multiple'])} |")
+    out += (hdr + rows) if rows else ["_No trades yet._"]
+    out += ["", "## Change log", ""]
+    ch = [f"| {r['change_date']} | {r['from_version']}→{r['to_version']} | {r['setting']} | "
+          f"{r['old_value']} → {r['new_value']} | {r['review_result'] or 'open'} |"
+          for r in con.execute("SELECT * FROM changes ORDER BY change_id DESC")]
+    out += (["| Date | Version | Setting | Old → New | Review |", "|---|---|---|---|---|"] + ch) if ch \
+        else ["_No changes yet (v1.0 starting settings)._"]
     out += ["", "## Lessons & patterns", ""]
     obs = con.execute("SELECT * FROM observations ORDER BY obs_id DESC LIMIT 20").fetchall()
     out += [f"- {o['obs_date']} [{o['kind']}, {o['status']}] {o['text']}" for o in obs] or ["_None yet._"]
@@ -598,7 +606,8 @@ def main(argv):
     cmd, args = argv[0], argv[1:]
     table = {
         "init": lambda: cmd_init(), "settings": lambda: cmd_settings(),
-        "log-morning": lambda: cmd_log_morning(args[0]), "pending": lambda: cmd_pending(),
+        "log-morning": lambda: cmd_log_morning(args[0]),
+        "pending": lambda: cmd_pending(args[0] if args else 7),
         "score": lambda: cmd_score(args[0]), "stats": lambda: cmd_stats("--json" in args),
         "propose": lambda: cmd_propose(), "apply-change": lambda: cmd_apply_change(args[0]),
         "reviews": lambda: cmd_reviews(), "review": lambda: cmd_review(args[0], args[1]),
