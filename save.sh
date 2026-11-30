@@ -20,6 +20,10 @@ on_github() {  # true when GitHub's main is exactly our HEAD
 }
 push() { git -c push.negotiate=true push origin "HEAD:$branch" >>"$log" 2>&1; }
 
+if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$branch" 2>/dev/null)" ]; then
+  echo "SAVED $(git rev-parse --short HEAD) (nothing new)"; exit 0
+fi
+
 for attempt in 1 2 3; do
   push
   if on_github; then echo "SAVED $(git rev-parse --short HEAD)"; exit 0; fi
@@ -35,7 +39,8 @@ for attempt in 1 2 3; do
 done
 
 mkdir -p /tmp/unsaved
-patch="$(git format-patch -1 HEAD -o /tmp/unsaved)"
+git format-patch "origin/$branch..HEAD" --stdout > /tmp/unsaved/unsaved-run.patch 2>>"$log"
+patch=/tmp/unsaved/unsaved-run.patch
 reason="$(grep -iE "error|fatal|denied|403|404|413|429|rejected" "$log" | grep -vi "push negotiation" | tail -1)"
 echo "NOT SAVED: ${reason:-unknown error, see /tmp/save.log}"
 echo "PATCH: $patch"
