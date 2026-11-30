@@ -230,9 +230,11 @@ def cmd_log_morning(path, kind="morning"):
     for c in d.get("candidates", []):
         insert(c)
         n += 1
-    # Control group: one RANDOM gate-passing stock, traded mechanically (buy at the open, 1x ATR stop).
-    # Chosen by code, not by Claude, so it measures whether the selection adds value.
-    pool = [c for c in d.get("candidates", []) if c.get("gate_passed") and c.get("atr_pct")]
+    # Control group: one RANDOM gate-passing stock that was NOT picked, traded mechanically (buy at the open,
+    # 1x ATR stop). Chosen by code, not by Claude, so it measures whether the selection adds value.
+    # Picks are excluded so the control never duplicates a pick (that would compare a stock with itself).
+    pool = [c for c in d.get("candidates", [])
+            if c.get("gate_passed") and c.get("atr_pct") and not c.get("selected")]
     control = None
     has_control = con.execute("SELECT 1 FROM candidates WHERE trade_date = ? AND is_control = 1",
                               (d["trade_date"],)).fetchone()

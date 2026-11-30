@@ -6,18 +6,19 @@ Amith is UK-based (Europe/London time) and trades through a **Trading 212 Stocks
 
 Do NOT edit `agent.py`, `schema.sql` or this runbook. Only Amith (via an interactive Claude session) changes those.
 
-## Setup (both runs)
-1. Call `add_repo` with owner `amithjohnthomas-commits`, repo `intraday-agent`, access `push`, then clone as its result instructs (to `/home/claude/intraday-agent`).
+## Setup (all runs)
+1. Call `add_repo` with owner `amithjohnthomas-commits`, repo `intraday-agent`, access `push`, then clone as its result instructs (to `/home/claude/intraday-agent`). If `add_repo` is denied, returns an error, or attaches read-only access, note its exact reason: you will need it for the first line of your message.
 2. `cd /home/claude/intraday-agent`
-3. If cloning or pushing fails, still do the research or scoring you can, and start your message to Amith with one line saying the database couldn't be reached.
+3. Check that earlier runs saved: `git log --oneline -3`. On a midday run, the latest commit should be today's "Morning". On an evening run, it should be today's "Midday" (or "Morning" if the US was closed). If one is missing, that run's data never reached GitHub. Say so in the first line of your message, e.g. "⚠️ This morning's run didn't save, so its picks aren't in the database". Then carry on with what's there.
+4. If cloning fails, still do the research or scoring you can, and start your message to Amith with one line giving the exact reason the database couldn't be reached.
 
-## Finishing (both runs)
+## Finishing (all runs)
 ```
-python3 agent.py export-csv
-git add -A && git -c user.name="Intraday Agent" -c user.email="noreply@anthropic.com" commit -m "<Morning|Evening> YYYY-MM-DD"
-git -c push.negotiate=true push
+bash save.sh "<Morning|Midday|Evening> YYYY-MM-DD"
 ```
-A "push negotiation failed" warning is harmless. If the push is rejected as out of date, run `git pull --rebase` once and push again.
+This exports the CSVs, commits, pushes with retries, and then checks GitHub to confirm the commit is really there. Never commit or push by hand instead.
+- Last line `SAVED <sha>`: done. Don't mention saving in the message.
+- Last line `NOT SAVED: <reason>`: the run's data exists only in this session and will be lost when it ends. Start your message to Amith with `⚠️ Not saved to GitHub: <reason>`, send the patch file named on the `PATCH:` line with SendUserFile, and tell him to paste it into an interactive Claude session to apply it. Don't retry a push in another way.
 
 ---
 
@@ -72,7 +73,7 @@ Write `/tmp/morning.json` in the shape of `templates/morning.example.json`, then
 - `region` is one of UK / Europe / US / Other. `catalyst_type` is one of earnings / upgrade / contract-news / sector / other.
 - Every reject needs a `reject_reason` from this list: `gate:mcap`, `gate:fcf`, `gate:debt`, `gate:roic`, `gate:valuation`, `gate:event`, `gate:other`, `liquidity`, `volatility`, `gap<min`, `gap>max`, `gap>skip`, `earnings-today`, `sector-cap`, `regime`, `segment-rule`, `rank`.
 - For the 2–3 best rejects that passed the gate, also give a full shadow plan (entry_type, entry, stop, t1, t2). This is how the agent learns whether its filters cost it winners.
-- Include `prev_close` AND `atr_pct` for every candidate. The code picks one random gate-passing candidate each day as the **control trade** (buy at the open, 1× ATR stop), so it needs `atr_pct`. Put the key gate numbers in `fundamentals`.
+- Include `prev_close` AND `atr_pct` for every candidate. The code picks one random gate-passing candidate that you did NOT pick each day as the **control trade** (buy at the open, 1× ATR stop), so it needs `atr_pct`. Put the key gate numbers in `fundamentals`.
 - `log-morning` prints which stock is today's control. Don't mention it in the brief, and never let it influence your picks.
 
 Then do the Finishing steps.

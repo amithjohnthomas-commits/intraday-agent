@@ -12,11 +12,11 @@ Two scheduled Claude runs use it:
 | Midday US update | report ~13:00 Mon–Fri | see RUNBOOK.md |
 | Daily learning report | report ~21:30 Mon–Fri | see RUNBOOK.md |
 
-Each run commits and pushes `data/` and `exports/` when it finishes.
+Each run saves `data/` and `exports/` with `bash save.sh`, which confirms the commit reached GitHub and flags it loudly if not.
 
 ## Costs and the control group
 - Every result is **net of Trading 212 ISA costs**: 0.5% stamp duty on UK buys, 0.15% FX each way on US/EU stocks, plus an estimated spread. Picks whose first target doesn't clear 1R after costs are refused.
-- Each day the code picks one **random** gate-passing stock and trades it mechanically (buy at the open, 1× ATR stop, same targets). If the agent's picks don't beat this control group over time, the stock selection isn't adding value, and the system says so.
+- Each day the code picks one **random** gate-passing stock that wasn't picked and trades it mechanically (buy at the open, 1× ATR stop, same targets). If the agent's picks don't beat this control group over time, the stock selection isn't adding value, and the system says so.
 
 ## Why the maths lives in code
 - Scoring is deterministic and conservative: if a day hit both the stop and a target in an unknown order, it counts as the stop.
